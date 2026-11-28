@@ -60,7 +60,7 @@ class AgonesCommandCountsTest {
 
         assertTrue(sent.any { "(1 players)" in it.plain() })
         assertTrue(
-            sent.any { "this proxy only" in it.plain() },
+            sent.any { "only see player counts for this proxy" in it.plain() },
             "a proxy-local count must be labelled: ${sent.plain()}",
         )
     }
