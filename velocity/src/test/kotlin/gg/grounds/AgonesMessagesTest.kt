@@ -39,7 +39,7 @@ class AgonesMessagesTest {
         val rendered = messages.render(AgonesMessage.RESTART_DISCONNECT, Locale.GERMAN)
 
         assertEquals(
-            "Dieser Proxy wird neu gestartet — bitte verbinde dich erneut.",
+            "Deine Verbindung wurde getrennt, weil dein Proxy neu startet. Verbinde dich erneut.",
             plain.serialize(rendered),
         )
         assertEquals(SystemCategory.GENERAL, AgonesMessage.RESTART_DISCONNECT.category)
@@ -51,7 +51,7 @@ class AgonesMessagesTest {
         val rendered = messages.render(AgonesMessage.NO_LOBBY_AVAILABLE, Locale.GERMAN)
 
         assertEquals(
-            "Derzeit sind keine Lobby-Server verfügbar. Bitte versuche es gleich noch einmal.",
+            "Du kannst gerade keiner Lobby beitreten. Versuch es gleich noch einmal.",
             plain.serialize(rendered),
         )
         assertEquals(SystemCategory.GENERAL, AgonesMessage.NO_LOBBY_AVAILABLE.category)
