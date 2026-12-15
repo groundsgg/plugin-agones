@@ -62,11 +62,12 @@ internal class LobbyNumbers(private val store: Store) {
                         Assignment(zone, namespace, instance.name, instance.uid, next)
                     next++
                 }
+            val compact = assignments.values.continuousNumbers().associateBy(Assignment::uid)
             if (
-                assignments == snapshot.assignments ||
-                    store.write(scope, snapshot.copy(assignments = assignments))
+                compact == snapshot.assignments ||
+                    store.write(scope, snapshot.copy(assignments = compact))
             ) {
-                return assignments
+                return compact
             }
         }
         throw IOException("Lobby number revision changed on every attempt")
@@ -75,4 +76,12 @@ internal class LobbyNumbers(private val store: Store) {
     private companion object {
         const val MAX_ATTEMPTS = 5
     }
+}
+
+// Keep every number still in range. Fill only the holes, in the same order on every proxy.
+internal fun Collection<LobbyNumbers.Assignment>.continuousNumbers():
+    List<LobbyNumbers.Assignment> {
+    val byNumber = associateBy { it.number }
+    val overflow = filter { it.number > size }.sortedBy { it.number }.iterator()
+    return (1..size).map { number -> byNumber[number] ?: overflow.next().copy(number = number) }
 }

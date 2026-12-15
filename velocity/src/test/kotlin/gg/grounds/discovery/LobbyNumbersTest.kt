@@ -16,6 +16,28 @@ class LobbyNumbersTest {
     private val second = LobbyNumbers(store)
 
     @Test
+    fun `scale down closes gaps and keeps every number still in range`() {
+        first.reconcile(stage, "nbg", "stage") { inventory("a", "b", "c") }
+        val remaining = second.reconcile(stage, "nbg", "stage") { inventory("b", "c") }
+        assertEquals(mapOf("b" to 2, "c" to 1), remaining.mapValues { it.value.number })
+        assertEquals(remaining, store.read(stage).assignments)
+        val single = first.reconcile(stage, "nbg", "stage") { inventory("b") }
+        assertEquals(1, single.getValue("b").number)
+    }
+
+    @Test
+    fun `visible targets fill gaps without changing their identities or stored numbers`() {
+        val all = first.reconcile(stage, "nbg", "stage") { inventory("a", "b", "c", "d", "e") }
+        val visible = all.values.filter { it.uid in listOf("b", "d", "e") }
+        val compact = visible.reversed().continuousNumbers()
+        assertEquals(listOf(1, 2, 3), compact.map { it.number })
+        assertEquals(listOf("d", "b", "e"), compact.map { it.uid })
+        assertEquals(compact, visible.continuousNumbers())
+        assertTrue(emptyList<LobbyNumbers.Assignment>().continuousNumbers().isEmpty())
+        assertEquals(all, store.read(stage).assignments)
+    }
+
+    @Test
     fun `opposite observations by concurrent proxies converge and reuse only the released number`() {
         val insideFirstRead = CountDownLatch(1)
         val secondHasWritten = CountDownLatch(1)
