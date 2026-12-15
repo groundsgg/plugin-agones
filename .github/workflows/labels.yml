@@ -20,15 +20,11 @@ jobs:
     name: 🏷️ Sync repository labels
     runs-on: ubuntu-latest
     steps:
-      - name: 📦 Download labels.yml
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/groundsgg/.github/refs/heads/main/.github/labels.yml" -o labels.yml
-
       - name: 🏷️ Sync labels
-        uses: crazy-max/ghaction-github-labeler@v6
+        uses: crazy-max/ghaction-github-labeler@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          yaml-file: labels.yml
+          defaults: .github/labels.yml
           dry-run: ${{ github.event_name == 'pull_request' }}
           skip-delete: false
           exclude: |
