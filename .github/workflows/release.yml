@@ -33,10 +33,8 @@ jobs:
           mkdir -p ~/.gradle
           {
             echo "github.user=${{ github.actor }}"
-            # Reading only. PACKAGES_TOKEN can read packages owned by other private
-            # repos (the groundsgg/minestom fork); this job's GITHUB_TOKEN cannot.
-            # Unset falls back to GITHUB_TOKEN. Publishing uses the env token below.
-            echo "github.token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}"
+            echo "github.token=${{ secrets.GITHUB_TOKEN }}"
+            echo "minestom.token=${{ secrets.PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}"
           } > ~/.gradle/gradle.properties
 
       - name: Publish package
@@ -47,5 +45,5 @@ jobs:
           tag_name="${GITHUB_REF#refs/tags/}"
           # Remove the leading 'v' from the tag to get the version number
           version_override="${tag_name#v}"
-          
+
           ./gradlew publish -PversionOverride="$version_override"
