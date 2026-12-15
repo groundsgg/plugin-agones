@@ -137,12 +137,10 @@ class DiscoveryService(
         if (!runningServersKnown) return null
         val entries =
             assignments.values
-                .mapNotNull { assignment ->
-                    targetFor(assignment)?.let {
-                        LobbyDirectoryEntry(assignment.uid, assignment.name, assignment.number)
-                    }
-                }
-                .sortedBy(LobbyDirectoryEntry::number)
+                // Starting and retiring servers may still have regional reservations.
+                .filter { targetFor(it) != null }
+                .continuousNumbers()
+                .map { LobbyDirectoryEntry(it.uid, it.name, it.number) }
         val currentServer = agonesManagedServers[canonicalServerName(current.serverInfo.name)]
         val currentUid = currentServer?.takeIf { it.server === current }?.uid
         return LobbyDirectorySnapshot(currentUid, entries)
