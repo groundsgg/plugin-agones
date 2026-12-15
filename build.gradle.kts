@@ -7,7 +7,11 @@ allprojects {
             url = uri("https://maven.pkg.github.com/groundsgg/minestom")
             credentials {
                 username = providers.gradleProperty("github.user").get()
-                password = providers.gradleProperty("github.token").get()
+                password =
+                    providers
+                        .gradleProperty("minestom.token")
+                        .orElse(providers.gradleProperty("github.token"))
+                        .get()
             }
             content { includeGroup("net.minestom") }
         }
