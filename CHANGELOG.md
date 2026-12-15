@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.5.0](https://github.com/groundsgg/plugin-agones/compare/v3.4.0...v3.5.0) (2026-12-15)
+
+
+### Features
+
+* **agones:** assign stable regional lobby numbers ([#113](https://github.com/groundsgg/plugin-agones/issues/113)) ([518e631](https://github.com/groundsgg/plugin-agones/commit/518e6312346db353485e9d87562c07ded706756c))
+
+
+### Bug Fixes
+
+* **velocity:** keep visible lobby numbers consecutive from one ([#115](https://github.com/groundsgg/plugin-agones/issues/115)) ([7db754f](https://github.com/groundsgg/plugin-agones/commit/7db754fda2b30bc28fd0f1c5fc4f419b7c179f9c))
+
 ## [3.4.0](https://github.com/groundsgg/plugin-agones/compare/v3.3.2...v3.4.0) (2026-11-28)
 
 
