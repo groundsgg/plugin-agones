@@ -10,6 +10,7 @@ import gg.grounds.command.AgonesCommand
 import gg.grounds.discovery.DiscoveryConfig
 import gg.grounds.discovery.DiscoveryServerDisplayQuery
 import gg.grounds.discovery.DiscoveryService
+import gg.grounds.discovery.LobbyDirectoryListener
 import gg.grounds.discovery.LobbyKickListener
 import gg.grounds.discovery.OutdatedLobbyMover
 import gg.grounds.drain.DrainConfig
@@ -83,6 +84,17 @@ constructor(private val proxyServer: ProxyServer, private val logger: Logger) {
                     messages = messages,
                 )
                 .also { it.start() }
+
+        proxyServer.channelRegistrar.register(LobbyDirectoryListener.CHANNEL)
+        proxyServer.eventManager.register(
+            this,
+            LobbyDirectoryListener(
+                discoveryService::isDirectorySource,
+                discoveryService::lobbyDirectory,
+                discoveryService::lobbyDirectoryTarget,
+                discoveryService::isDirectoryTarget,
+            ),
+        )
 
         withProxyApi("register") {
             ProxyServiceRegistry.register(

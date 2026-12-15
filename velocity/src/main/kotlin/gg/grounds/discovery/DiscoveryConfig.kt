@@ -40,6 +40,7 @@ data class DiscoveryConfig(
     val port: Int,
     val staticServers: List<StaticServer>,
     val lobbyPlayerCap: Int = LobbySelection.DEFAULT_PLAYER_CAP,
+    val lobbyNumbers: LobbyNumberConfig? = null,
 ) {
     companion object {
         const val DEFAULT_NAMESPACE = "games"
@@ -74,6 +75,7 @@ data class DiscoveryConfig(
                 lobbyPlayerCap =
                     env["GROUNDS_LOBBY_PLAYER_CAP"]?.trim()?.toIntOrNull()?.takeIf { it > 0 }
                         ?: LobbySelection.DEFAULT_PLAYER_CAP,
+                lobbyNumbers = LobbyNumberConfig.fromEnv(env),
             )
 
         private val DURATION_PATTERN = Regex("""^(\d+)\s*(s|m|h)$""")
@@ -121,5 +123,35 @@ data class DiscoveryConfig(
                 StaticServer(name, host, port)
             }
         }
+    }
+}
+
+class LobbyNumberConfig
+internal constructor(
+    internal val scope: LobbyNumbers.Scope,
+    internal val zone: String,
+    internal val natsUrl: String,
+    internal val bucket: String,
+) {
+    internal val inboxPrefix = "_INBOX.GROUNDS_LOBBY_NUMBERS.${scope.environment}.${scope.region}"
+
+    internal companion object {
+        private val scopeToken = Regex("[a-z0-9][a-z0-9_-]*")
+        private val bucketToken = Regex("[A-Za-z0-9_-]+")
+
+        fun fromEnv(env: Map<String, String>): LobbyNumberConfig? {
+            val url =
+                env["GROUNDS_LOBBY_NATS_URL"]?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            val environment = validScopeToken(env["GROUNDS_ENVIRONMENT"]) ?: return null
+            val region =
+                validScopeToken(env["GROUNDS_LOBBY_REGION"] ?: env["CONTINENT"]) ?: return null
+            val zone = validScopeToken(env["REGION"]) ?: return null
+            val bucket = env["GROUNDS_LOBBY_KV_BUCKET"]?.trim() ?: "lobby_numbers"
+            if (!bucketToken.matches(bucket)) return null
+            return LobbyNumberConfig(LobbyNumbers.Scope(environment, region), zone, url, bucket)
+        }
+
+        private fun validScopeToken(value: String?): String? =
+            value?.trim()?.lowercase(Locale.ROOT)?.takeIf(scopeToken::matches)
     }
 }

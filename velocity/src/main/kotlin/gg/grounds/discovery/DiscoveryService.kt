@@ -14,10 +14,12 @@ import io.kubernetes.client.openapi.Configuration
 import io.kubernetes.client.openapi.apis.CoreV1Api
 import io.kubernetes.client.openapi.apis.CustomObjectsApi
 import io.kubernetes.client.util.Config
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.slf4j.Logger
 
 /**
@@ -71,9 +73,20 @@ class DiscoveryService(
     private lateinit var customObjectsApi: CustomObjectsApi
     private lateinit var coreApi: CoreV1Api
     private lateinit var pollTask: ScheduledTask
+    private var numberTask: ScheduledTask? = null
+    private val numberStore = config.lobbyNumbers?.let(::JetStreamLobbyStore)
+    private val lobbyNumbers = numberStore?.let(::LobbyNumbers)
+    private val refreshingNumbers = AtomicBoolean()
+    private val polling = AtomicBoolean()
+    @Volatile private var numberedLobbies: Map<String, LobbyNumbers.Assignment>? = null
+    @Volatile private var runningServersKnown = false
+    private var numberRefreshFailed = false
     private val lobbyServers: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val serverRoles: MutableMap<String, String> = ConcurrentHashMap()
-    private val agonesManagedServers: MutableMap<String, RegisteredServer> = ConcurrentHashMap()
+
+    private data class ManagedServer(val server: RegisteredServer, val uid: String?)
+
+    private val agonesManagedServers: MutableMap<String, ManagedServer> = ConcurrentHashMap()
     /** Canonical server name -> the GameServerSet that owns it (`agones.dev/gameserverset`). */
     private val owningGameServerSets: MutableMap<String, String> = ConcurrentHashMap()
     @Volatile private var retiredGameServerSets: Set<String> = emptySet()
@@ -94,15 +107,141 @@ class DiscoveryService(
         // Same client, already configured as the default above.
         coreApi = CoreV1Api()
         schedulePolling()
+        if (lobbyNumbers != null) {
+            numberTask =
+                proxyServer.scheduler
+                    .buildTask(plugin, this::refreshLobbyNumbers)
+                    .repeat(config.pollInterval)
+                    .schedule()
+        }
     }
 
     fun stop() {
         if (this::pollTask.isInitialized) {
             pollTask.cancel()
         }
+        numberTask?.cancel()
+        numberStore?.close()
     }
 
     fun getServerRole(serverName: String): String? = serverRoles[canonicalServerName(serverName)]
+
+    internal fun isDirectorySource(server: RegisteredServer): Boolean {
+        val name = canonicalServerName(server.serverInfo.name)
+        return agonesManagedServers[name]?.server === server &&
+            serverRoles[name] == config.lobbyValue
+    }
+
+    internal fun lobbyDirectory(current: RegisteredServer): LobbyDirectorySnapshot? {
+        val assignments = numberedLobbies ?: return null
+        if (!runningServersKnown) return null
+        val entries =
+            assignments.values
+                .mapNotNull { assignment ->
+                    targetFor(assignment)?.let {
+                        LobbyDirectoryEntry(assignment.uid, assignment.name, assignment.number)
+                    }
+                }
+                .sortedBy(LobbyDirectoryEntry::number)
+        val currentServer = agonesManagedServers[canonicalServerName(current.serverInfo.name)]
+        val currentUid = currentServer?.takeIf { it.server === current }?.uid
+        return LobbyDirectorySnapshot(currentUid, entries)
+    }
+
+    internal fun lobbyDirectoryTarget(uid: String): RegisteredServer? {
+        val assignment = numberedLobbies?.get(uid) ?: return null
+        val candidate = targetFor(assignment) ?: return null
+        // The local poll may not yet have seen deletion or reuse of the server name.
+        val gameServer =
+            try {
+                val raw =
+                    customObjectsApi
+                        .getNamespacedCustomObject(
+                            GROUP,
+                            VERSION,
+                            assignment.namespace,
+                            PLURAL,
+                            assignment.name,
+                        )
+                        .execute()
+                gson.fromJson(gson.toJson(raw), GameServer::class.java)
+            } catch (_: Exception) {
+                return null
+            }
+        val identity = gameServer.metadata ?: return null
+        if (
+            identity.uid != uid ||
+                identity.name != assignment.name ||
+                identity.namespace != assignment.namespace ||
+                identity.deletionTimestamp != null ||
+                identity.labels[RETIRED_LABEL] == "true" ||
+                resolveServerType(identity.labels) != config.lobbyValue ||
+                gameServer.status?.state !in config.runningStates
+        )
+            return null
+        val address =
+            gameServer.status?.addresses?.firstOrNull { it.type == config.addressType }?.address
+                ?: podIp(assignment.name)
+        if (candidate.serverInfo.address.hostString != address) return null
+        return candidate.takeIf {
+            numberedLobbies?.get(uid) == assignment && targetFor(assignment) === candidate
+        }
+    }
+
+    internal fun isDirectoryTarget(uid: String, server: RegisteredServer): Boolean =
+        numberedLobbies?.get(uid)?.let(::targetFor) === server
+
+    private fun targetFor(assignment: LobbyNumbers.Assignment): RegisteredServer? {
+        if (
+            assignment.zone != config.lobbyNumbers?.zone || assignment.namespace != config.namespace
+        )
+            return null
+        val name = canonicalServerName(assignment.name)
+        val managed = agonesManagedServers[name] ?: return null
+        return managed.server.takeIf {
+            managed.uid == assignment.uid &&
+                serverRoles[name] == config.lobbyValue &&
+                !isOutdated(name) &&
+                proxyServer.getServer(name).orElse(null) === it
+        }
+    }
+
+    private fun refreshLobbyNumbers() {
+        val numbering = lobbyNumbers ?: return
+        val settings = config.lobbyNumbers ?: return
+        if (!refreshingNumbers.compareAndSet(false, true)) return
+        try {
+            numberedLobbies =
+                numbering.reconcile(settings.scope, settings.zone, config.namespace) {
+                    fetchGameServers("").completeInventory(config.namespace) {
+                        resolveServerType(it.labels) == config.lobbyValue
+                    }
+                }
+            if (numberRefreshFailed) {
+                logger.info(
+                    "Refreshed lobby numbers successfully (scope={}, zone={}, namespace={})",
+                    settings.scope.key,
+                    settings.zone,
+                    config.namespace,
+                )
+            }
+            numberRefreshFailed = false
+        } catch (error: Exception) {
+            numberedLobbies = null
+            if (!numberRefreshFailed) {
+                logger.warn(
+                    "Failed to refresh lobby numbers (scope={}, zone={}, namespace={}, reason={})",
+                    settings.scope.key,
+                    settings.zone,
+                    config.namespace,
+                    error.javaClass.simpleName,
+                )
+            }
+            numberRefreshFailed = true
+        } finally {
+            refreshingNumbers.set(false)
+        }
+    }
 
     /**
      * True when this server belongs to a GameServerSet a Fleet rollout has retired: it only still
@@ -240,14 +379,23 @@ class DiscoveryService(
     }
 
     private fun updateRegisteredGameServers() {
-        val runningGameServers = fetchRunningGameServers()
-
-        val currentServers =
-            proxyServer.allServers.associateBy { canonicalServerName(it.serverInfo.name) }
-
-        registerRunningServers(runningGameServers, currentServers)
-        unregisterServersThatAreNoLongerRunning(runningGameServers, currentServers)
-        refreshRetiredGameServerSets(::fetchGameServerSets)
+        if (!polling.compareAndSet(false, true)) return
+        try {
+            val runningGameServers =
+                fetchRunningGameServers()
+                    ?: run {
+                        runningServersKnown = false
+                        return
+                    }
+            val currentServers =
+                proxyServer.allServers.associateBy { canonicalServerName(it.serverInfo.name) }
+            registerRunningServers(runningGameServers, currentServers)
+            unregisterServersThatAreNoLongerRunning(runningGameServers, currentServers)
+            refreshRetiredGameServerSets(::fetchGameServerSets)
+            runningServersKnown = true
+        } finally {
+            polling.set(false)
+        }
     }
 
     private fun fetchGameServerSets(): List<GameServerSet> {
@@ -296,37 +444,32 @@ class DiscoveryService(
             null
         }
 
-    private fun fetchRunningGameServers(): List<GameServer> {
-        if (!this::customObjectsApi.isInitialized) return emptyList()
+    private fun fetchGameServers(labelSelector: String): GameServerList {
+        val request =
+            customObjectsApi.listNamespacedCustomObject(GROUP, VERSION, config.namespace, PLURAL)
+        if (labelSelector.isNotEmpty()) request.labelSelector(labelSelector)
+        val raw = request.execute()
+        return gson.fromJson(gson.toJson(raw), GameServerList::class.java)
+    }
+
+    private fun fetchRunningGameServers(): List<GameServer>? =
         try {
-            val request =
-                customObjectsApi.listNamespacedCustomObject(
-                    GROUP,
-                    VERSION,
-                    config.namespace,
-                    PLURAL,
-                )
-            if (config.labelSelector.isNotEmpty()) {
-                request.labelSelector(config.labelSelector)
+            val list = fetchGameServers(config.labelSelector)
+            if (!list.metadata?.continuation.isNullOrEmpty())
+                throw IOException("Partial GameServer list")
+            val servers = list.items ?: throw IOException("Missing GameServer list items")
+            servers.filter {
+                it.status?.state in config.runningStates && it.metadata?.deletionTimestamp == null
             }
-            val raw = request.execute()
-
-            val list = gson.fromJson(gson.toJson(raw), GameServerList::class.java)
-
-            return list.items.filter { gameServer ->
-                val state = gameServer.status?.state
-                state != null && state in config.runningStates
-            }
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             logger.warn(
                 "Failed to fetch running Agones GameServers (namespace={}, labelSelector={})",
                 config.namespace,
                 config.labelSelector,
                 error,
             )
-            return emptyList()
+            null
         }
-    }
 
     internal fun registerRunningServers(
         runningGameServers: List<GameServer>,
@@ -355,14 +498,25 @@ class DiscoveryService(
             }
 
             val serverType = resolveServerType(metadata.labels) ?: continue
-            val currentServer = currentServers[canonicalName]
-            if (currentServer != null && agonesManagedServers[canonicalName] !== currentServer) {
+            var currentServer = currentServers[canonicalName]
+            val managed = agonesManagedServers[canonicalName]
+            if (currentServer != null && managed?.server !== currentServer) {
                 agonesManagedServers.remove(canonicalName)?.let { ownedServer ->
-                    lobbyServers.remove(ownedServer.serverInfo.name)
+                    lobbyServers.remove(ownedServer.server.serverInfo.name)
                     serverRoles.remove(canonicalName)
                     owningGameServerSets.remove(canonicalName)
                 }
                 continue
+            }
+
+            if (currentServer != null && managed?.uid != metadata.uid) {
+                agonesManagedServers.remove(canonicalName)
+                proxyServer.unregisterServer(currentServer.serverInfo)
+                lobbyServers.remove(serverName)
+                serverRoles.remove(canonicalName)
+                owningGameServerSets.remove(canonicalName)
+                retiredServers.remove(canonicalName)
+                currentServer = null
             }
 
             if (currentServer == null) {
@@ -393,7 +547,7 @@ class DiscoveryService(
 
                 val serverInfo = ServerInfo(serverName, InetSocketAddress(address, config.port))
                 val registeredServer = proxyServer.registerServer(serverInfo)
-                agonesManagedServers[canonicalName] = registeredServer
+                agonesManagedServers[canonicalName] = ManagedServer(registeredServer, metadata.uid)
                 logger.info(
                     "Registered proxy server successfully (serverName={}, serverType={})",
                     serverName,
@@ -438,15 +592,15 @@ class DiscoveryService(
             staleManagedServerNames(runningServerNames, agonesManagedServers.keys)) {
             val ownedServer = agonesManagedServers[canonicalName] ?: continue
             currentServers[canonicalName]
-                ?.takeIf { it === ownedServer }
+                ?.takeIf { it === ownedServer.server }
                 ?.let { server ->
                     proxyServer.unregisterServer(server.serverInfo)
                     logger.info(
                         "Unregistered proxy server successfully (serverName={})",
-                        ownedServer.serverInfo.name,
+                        ownedServer.server.serverInfo.name,
                     )
                 }
-            lobbyServers.remove(ownedServer.serverInfo.name)
+            lobbyServers.remove(ownedServer.server.serverInfo.name)
             serverRoles.remove(canonicalName)
             owningGameServerSets.remove(canonicalName)
             retiredServers.remove(canonicalName)
