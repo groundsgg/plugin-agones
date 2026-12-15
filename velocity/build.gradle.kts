@@ -6,6 +6,7 @@ dependencies {
     implementation(project(":common"))
     implementation("gg.grounds:library-i18n:0.5.0")
     implementation("io.kubernetes:client-java")
+    implementation("io.nats:jnats:2.25.3")
 
     // Never shaded: the ProxyServiceRegistry we read from must be the very class plugin-proxy
     // loaded, or we would be reading a registry nobody writes to. 2.2.0 is the first version
@@ -24,4 +25,16 @@ tasks.named<org.gradle.language.jvm.tasks.ProcessResources>("processResources") 
     filesMatching("META-INF/grounds/permissions/*.json") {
         expand("version" to project.version.toString())
     }
+}
+
+// Track whether the opt-in local broker test is enabled without making credentials task inputs.
+tasks.test {
+    inputs.property(
+        "hasLobbyTestBroker",
+        providers.environmentVariable("LOBBY_TEST_NATS_URL").map { true }.orElse(false),
+    )
+    inputs.property(
+        "verifyLobbyTestBrokerRestart",
+        providers.environmentVariable("LOBBY_TEST_NATS_VERIFY_RESTART").orElse("0"),
+    )
 }
